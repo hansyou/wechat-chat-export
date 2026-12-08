@@ -4,12 +4,18 @@ import hmac
 import json
 import sqlite3
 import struct
+import zipfile
 import xml.etree.ElementTree as ET
 
 from Crypto.Cipher import AES
 import pytest
 
 import export_wechat as target
+
+
+def bundle_json(bundle):
+    with zipfile.ZipFile(bundle) as archive:
+        return json.loads(archive.read("聊天记录.json").decode("utf-8"))
 
 
 def encrypted_fixture():
@@ -89,8 +95,8 @@ def test_millisecond_timestamps():
 def test_utf8_roundtrip_and_empty_report(tmp_path):
     folder = tmp_path / "导出"
     meta = {"range_start_inclusive": "2026-10-22T16:00:00+08:00", "range_end_exclusive": "2026-10-22T17:00:00+08:00"}
-    txt, structured = target.write_exports(folder, meta, [])
-    assert json.loads(structured.read_text(encoding="utf-8"))["messages"] == []
+    txt, bundle = target.write_exports(folder, meta, [])
+    assert bundle_json(bundle)["messages"] == []
     assert "未找到" in txt.read_text(encoding="utf-8")
 
 
@@ -125,11 +131,62 @@ def test_expand_all_forwarded_content_without_transport_fields(tmp_path):
     assert 'source_content' not in item
     assert 'thumb_url' not in item['app_message']
     meta = {'range_start_inclusive': '16:00', 'range_end_exclusive': '17:00'}
-    txt, structured = target.write_exports(tmp_path / '展开', meta, [item])
+    txt, bundle = target.write_exports(tmp_path / '展开', meta, [item])
     assert '全文第一行\n全文第二行' in txt.read_text(encoding='utf-8')
-    assert len(json.loads(structured.read_text(encoding='utf-8'))['messages'][0]['forwarded_messages']) == 2
+    assert len(bundle_json(bundle)['messages'][0]['forwarded_messages']) == 2
 
 
 def test_forwarded_count_mismatch_fails_explicitly():
     with pytest.raises(ValueError, match='条数'):
         target.parse_forwarded_records(forwarded_payload('3'))
+
+
+def test_crlf_content_roundtrips_through_validation(tmp_path):
+    item = {'time': '2026-01-15T09:20:00+08:00', 'sender': '甲', 'type': '文字',
+            'local_type': '1', 'local_id': 1, 'timestamp': 1768439400, 'server_id': '1',
+            'source_database': 's.db', 'content': '第一行\r\n第二行\r第三行'}
+    metadata = {'message_count': 1, 'forwarded_message_count': 0,
+                'range_start_inclusive': '09:00', 'range_end_exclusive': '10:00'}
+    txt, bundle = target.write_exports(tmp_path / '换行', metadata, [item])
+    assert target.validate_exports(txt, bundle)['status'] == 'passed'
+    with open(txt, encoding='utf-8', newline='') as handle:
+        assert '第一行\r\n第二行\r第三行' in handle.read()
+
+
+def _forwarded_with(record_body):
+    record = ('<recordinfo><datalist count="1"><dataitem datatype="1">'
+              '<sourcename>甲</sourcename><datadesc>' + record_body + '</datadesc></dataitem>'
+              '</datalist></recordinfo>')
+    return '<msg><appmsg><recorditem><![CDATA[' + record + ']]></recorditem></appmsg></msg>'
+
+
+def test_forwarded_records_recover_invalid_char_refs():
+    bad_ref = '&' + '#11;'  # XML 1.0 不允许的控制字符引用，真实数据实测出现过
+    records = target.parse_forwarded_records(_forwarded_with('前' + bad_ref + '后'))
+    assert records[0]['content'] == '前后'
+
+
+def test_forwarded_records_recover_stray_ampersand():
+    records = target.parse_forwarded_records(_forwarded_with('A&B 测试'))
+    assert records[0]['content'] == 'A&B 测试'
+
+
+def test_forwarded_parse_failure_is_labeled_not_fatal(tmp_path):
+    item = {'time': '2026-01-15T09:20:00+08:00', 'sender': '甲', 'type': '聊天记录',
+            'local_type': '49', 'local_id': 1, 'timestamp': 1768439400, 'server_id': '1',
+            'source_database': 's.db', 'content': '占位',
+            'app_message': {'kind': 'chat_history', 'thumb_url': '合成预览串'},
+            'source_content': '<msg><appmsg><recorditem>截断的<未闭合'}
+    result = target.expand_forwarded_message(dict(item))
+    assert result['forwarded_status'] == 'parse_failed'
+    assert result['forwarded_message_count'] == 0
+    assert '解析失败' in result['content']
+    assert '截断' in result['source_content']  # 原始 XML 保留供核对
+    assert 'thumb_url' not in result['app_message']
+
+    metadata = {'message_count': 1, 'forwarded_message_count': 0,
+                'range_start_inclusive': '09:00', 'range_end_exclusive': '10:00'}
+    txt, bundle = target.write_exports(tmp_path / '降级', metadata, [result])
+    report = target.validate_exports(txt, bundle)
+    assert report['status'] == 'passed'
+    assert report['forwarded_parse_failed_count'] == 1

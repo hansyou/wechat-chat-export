@@ -1,0 +1,18 @@
+[project]
+name = "wechat-chat-export"
+version = "0.1.0"
+description = "在 Windows/Linux 微信 4.x 本机按会话和时间导出聊天记录（TXT/JSON/ZIP），含语音 WAV"
+requires-python = ">=3.11"
+dependencies = [
+    "pycryptodome==4.1.0",
+    "silk-python==0.2.9",
+    "zstandard==0.25.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.1.1",
+]
+
+[tool.uv]
+package = false

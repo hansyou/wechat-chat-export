@@ -2,9 +2,9 @@
 
 ## 安装位置
 
-`scripts/setup.ps1` 默认把环境建在 `%LOCALAPPDATA%/wechat-chat-export/venv`，与 skill 源码分开。可通过 `-Python` 选择解释器，通过 `-CacheDirectory` 指定环境目录。普通导出只安装 `requirements.txt`；`-WithTests` 另外安装测试依赖并运行合成测试。
+环境由 **uv** 管理：系统已安装 uv 就直接使用；没有 uv 时 `scripts/setup.sh`（Linux）或 `scripts/setup.ps1`（Windows）会把 uv 下载到 skill 目录 `.tools/`，环境建在 skill 目录 `.venv/`，全程不修改系统环境（不动 PATH、不装系统包）。依赖声明在 `pyproject.toml`、由 `uv.lock` 锁定版本：`setup.sh`（`-WithTests`）用 `uv sync` 装运行依赖并跑合成测试，不带参数时装 `--no-dev`；新增依赖用 `uv add <包>`，改版本后 `uv lock` 更新锁文件。
 
-模块位于 `scripts/vendor/`。不要改用不明镜像或自动下载旧二进制来替换读取模块。
+第三方模块位于 `scripts/vendor/`；平台取密钥实现为 `scripts/vendor/wcdb_key_tool_windows.py`（vendored）与 `scripts/wcdb_key_tool_linux.py`（本项目维护）。不要改用不明镜像或自动下载旧二进制来替换读取模块。
 
 ## 选择群聊或好友
 
@@ -30,13 +30,13 @@
 - `--start ISO`：从指定开始时间至执行时刻。
 - `--all-history`：所选会话在本机保存的全部历史，时间窗从 Unix 起点至执行时刻；不能和 `--minutes`、`--start`、`--end` 混用。
 - 时间不含偏移时按 UTC+08:00 解释；包含偏移时保留其实际时刻，输出统一为北京时间。
-- `--output-root PATH`：在该目录下创建带时间和随机后缀的新目录，避免覆盖旧结果。默认是用户目录下的 `Documents/WeChat Exports`。
+- `--output-root PATH`：在该目录下按内容日期命名新目录——同日 `会话名_YYYYMMDD`、跨日 `会话名_YYYYMMDD-YYYYMMDD`，同名导出自动加 `_2`、`_3` 序号，不覆盖旧结果。默认是用户目录下的 `Documents/WeChat Exports`。
 
 先验证参数，再读取任何本地微信内容。`--end` 不能单独使用，也不能与 `--minutes` 混用。
 
 ## 账号与版本
 
-默认从微信本地配置定位 `xwechat_files`。若没有自动定位成功，可传入：
+默认自动定位 `xwechat_files`：Windows 从微信本地配置（`%APPDATA%\Tencent\xwechat\config\*.ini`）读取；Linux 优先读运行中微信进程的 `--wechat-files-path` 参数，其次检查 `~/xwechat_files` 与 `~/Documents/xwechat_files`。若没有自动定位成功，可传入：
 
 ```text
 --db-dir D:\WeChatData\xwechat_files\已选择的账号目录\db_storage
@@ -44,7 +44,32 @@
 
 这是目录结构示意，实际路径以用户设备为准。存在多个账号目录时不要静默选择第一个；根据用户给出的账号确认路径，再传 `--db-dir`。
 
-实时读取需要正在运行且已登录的 `Weixin.exe`。读取模块先尝试 Windows 4.1+ 的运行时对象扫描，再尝试旧版的只读扫描。主程序不调用 `capture-experimental`，也不调用第三方工具的默认文件写出流程。
+实时读取需要正在运行且已登录的微信（Windows 为 `Weixin.exe`，Linux 为 `wechat`）。Windows 读取模块先尝试 4.1+ 的运行时 `Config.Cipher` 对象扫描，再尝试旧版的只读扫描；Linux 读取模块走同一对象扫描路线（`/proc/<pid>/mem` 只读内存，无需 attach）。所有候选密钥必须通过数据库首页 HMAC 验证。主程序不调用 `capture-experimental`，也不调用第三方工具的默认文件写出流程。
+
+Linux 下读内存依赖 `kernel.yama.ptrace_scope`：为 0 时同 uid 直接可读；为 1 时读自身子孙进程或改用 sudo 运行导出。不修改系统参数，受限时如实报告。
+
+## 语音导出
+
+语音消息不在文件系统里，而在已解密媒体库的 `VoiceInfo.voice_data`（SILK v3；Windows 4.1.12/13 与 Linux 4.1.x 均已实测）。导出时：
+
+- 转为 24 kHz 单声道 WAV，写入 ZIP 内的 `voice/<时间>_<发送者>_<local_id>.wav`；
+- TXT 行显示 `[语音] (voice/xxx.wav)`（路径对应 ZIP 解压后的位置），JSON 提供 `voice_file`、`voice_status`、`voice_duration_ms`；
+- `voice_status`：`exported`／`missing_cache`（被微信清理，本机无缓存）／`decode_failed`（ZIP 内保留原始 `.silk`）；
+- 时长优先取消息 XML 的 `voicelength`；转码用 BSD 许可的 `silk-python`（ffmpeg 无 SILK 解码器），会剔除真实语音自带的 `00 00` 终止块与尾部填充后再解码；
+- 语音库（`media_*.db` 等）与消息库同一套密钥材料，纳入首页 HMAC 验证范围。
+
+## 输出结构
+
+每个会话目录只保留三件产物，JSON 与语音不重复落盘：
+
+```
+会话名_20261208/                ← 同日；跨日为 会话名_20250101-20261208，同名导出自动加 _2
+├── 聊天记录.txt                ← 人读；语音行引用 voice/xxx.wav（ZIP 解压后路径）
+├── 聊天记录.zip                ← 内含 聊天记录.json 与 voice/ 语音 WAV
+└── 验证报告.json               ← 回读校验结果（含 zip_sha256、语音计数）
+```
+
+回读校验会核对 ZIP 内含 JSON 与全部已导出语音；`验证报告.json` 的 `bundle_file` 字段记录打包文件名，结果 JSON 中的 `json_in_zip` 标注 JSON 在 ZIP 内的条目名。
 
 ## 成功与受限结果
 
@@ -65,9 +90,11 @@
 | 名称重名或仅有模糊匹配 | 从候选中选定目标，再用准确会话 ID 导出 |
 | 没有找到指定群名／好友 | 先搜索会话列表；检查记录是否已同步至电脑、名称是否变化 |
 | 没有可验证材料 | 核对登录状态、账号路径、权限与客户端版本 |
+| Linux 读取微信内存被拒绝 | 核对 `kernel.yama.ptrace_scope` 与进程属主；必要时 sudo 运行导出，不修改系统参数 |
+| uv 下载失败 | 检查网络（必要时设 `HTTPS_PROXY`）；或自行安装 uv 后重试 |
 | 页认证或 SQLite 检查失败 | 保留失败说明，先核对格式及版本适配 |
 | 主库与 WAL 持续变化 | 微信空闲时重试一次，仍不稳定则报告受限 |
-| 转发条数不一致或缺少明细 | 明确指出该条记录未完整解析，不能只交付预览摘要 |
+| 转发条数不一致或解析失败 | 该条标注 `forwarded_status=parse_failed` 并保留 `source_content` 原始 XML，不中止整体导出；结果与验证报告给出 `forwarded_parse_failed` 计数，不能只交付预览摘要 |
 | 目录权限设置失败 | 在写入聊天文件前停止，使用用户可写的位置 |
 
 真实数据库、密钥和正文不用于测试或公开问题复现。提交问题时提供版本、状态和错误类别即可。

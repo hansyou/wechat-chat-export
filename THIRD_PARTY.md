@@ -5,6 +5,7 @@
 | 本仓库文件 | 来源与版本 | 处理 |
 |---|---|---|
 | `scripts/vendor/wcdb_key_tool_windows.py` | [TANGandXUE/wcdb-key-tool](https://github.com/TANGandXUE/wcdb-key-tool/tree/79f1b5b92e12c66aa281b4a60a3c478b5f547dfa)，`wcdb_key_tool_windows.py` | 原样保留；主流程仅调用只读扫描，并替换结果写出回调 |
+| `scripts/wcdb_key_tool_linux.py`（Config.Cipher XOR 掩码常量） | 同上，`wcdb_key_tool_windows.py` 中的 `WINDOWS_CONFIG_XOR_MASK` | 仅复用该 32 字节掩码常量（WCDB 核心跨平台同源，Linux 实测有效）；其余实现为本项目新增 |
 | `scripts/vendor/appmsg.py` | [freanocank/wechat-decrypt](https://github.com/freanocank/wechat-decrypt/tree/f0b3f9f95dda2d954ee3dbe1d139fb1944a5ecfd)，`appmsg.py` | 原样保留 |
 | `scripts/vendor/crypto_backend.py` | 同上，`scripts/common/crypto_backend.py` | 原样保留 |
 | `scripts/vendor/wal_snapshot.py` | 同上，`scripts/common/wal_snapshot.py` | 原样保留 |

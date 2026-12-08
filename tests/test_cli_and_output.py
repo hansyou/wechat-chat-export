@@ -47,14 +47,37 @@ def test_export_validation_reads_complete_unicode_and_reference(tmp_path):
     entry = {'time': '2026-01-15T09:10:00+08:00', 'sender': '示例用户', 'type': '文字', 'content': '第一行😀\n第二行完整正文', 'reference': {'sender': '示例朋友', 'content': '完整引用'}}
     message = {'time': '2026-01-15T09:20:00+08:00', 'forwarded_messages': [entry], 'forwarded_message_count': 1}
     metadata = {'message_count': 1, 'forwarded_message_count': 1, 'range_start_inclusive': '09:00', 'range_end_exclusive': '10:00'}
-    txt, structured = target.write_exports(tmp_path / 'export', metadata, [message])
-    report = target.validate_exports(txt, structured)
+    txt, bundle = target.write_exports(tmp_path / 'export', metadata, [message])
+    report = target.validate_exports(txt, bundle)
+    assert sorted(p.name for p in txt.parent.iterdir()) == ['聊天记录.txt', '聊天记录.zip', '验证报告.json']
     assert report['status'] == 'passed'
     assert report['forwarded_message_count'] == 1
     assert len(report['text_sha256']) == 64
     txt.write_text('缺少完整内容', encoding='utf-8')
     with pytest.raises(ValueError, match='完整正文'):
-        target.validate_exports(txt, structured)
+        target.validate_exports(txt, bundle)
+
+
+def test_export_folder_stem_uses_content_dates():
+    def ts(text):
+        return int(datetime.fromisoformat(text).timestamp())
+    same_day = target.export_folder_stem('合唱团', ts('2026-01-15T10:00:00+08:00'), ts('2026-01-15T23:00:00+08:00'))
+    cross_day = target.export_folder_stem('合唱团', ts('2026-01-01T00:00:00+08:00'), ts('2026-01-31T23:00:00+08:00'))
+    assert same_day == '合唱团_20260115'
+    assert cross_day == '合唱团_20260101-20260131'
+
+
+def test_save_chat_folder_collision_gets_sequence(tmp_path):
+    chat = {'name': '示例会话', 'username': 'wxid_demo', 'type': 'private'}
+    item = {'timestamp': 1768439400, 'time': '2026-01-15T09:10:00+08:00', 'sender': '示例',
+            'sender_username': 'wxid_demo', 'type': '文字', 'local_type': '1', 'local_id': 1,
+            'server_id': '1', 'source_database': 's.db', 'content': '正文内容'}
+    first = target.save_chat(chat, [dict(item)], [], 1768439400, 1768443000, tmp_path, True)
+    second = target.save_chat(chat, [dict(item)], [], 1768439400, 1768443000, tmp_path, True)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['示例会话_20260115', '示例会话_20260115_2']
+    assert Path(first['zip_file']).parent.name == '示例会话_20260115'
+    assert Path(second['zip_file']).parent.name == '示例会话_20260115_2'
+    assert second['json_in_zip'] == '聊天记录.json'
 
 
 def test_existing_output_directory_is_not_overwritten(tmp_path):
